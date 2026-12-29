@@ -14,7 +14,7 @@ th{color:#4d6270}output{color:#006b61;display:block;margin-top:10px}output.bad{c
 <header><nav><strong>FleetManager</strong><a href="/docs">API</a></nav></header>
 <main><h1>Flota przewoźnika</h1><div id="panels"></div><noscript>Włącz JavaScript, aby korzystać z formularzy.</noscript></main>
 <script>
-const groups=[["Pojazdy", "/vehicles", [["plate", "Rejestracja bez spacji"], ["vin", "VIN (17 znaków)"]]], ["Kierowcy", "/drivers", [["employee_no", "Numer pracownika"], ["name", "Imię i nazwisko"]]]];
+const groups=[["Pojazdy", "/vehicles", [["plate", "Numer rejestracyjny"], ["vin", "VIN (17 znaków)"]]], ["Kierowcy", "/drivers", [["employee_no", "Numer pracownika"], ["name", "Imię i nazwisko"]]]];
 for(const [title,url,fields] of groups){
  const box=document.createElement('section');document.querySelector('#panels').append(box);
  box.innerHTML='<h2>'+title+'</h2><form>'+fields.map(([key,label,type])=>
@@ -32,13 +32,16 @@ for(const [title,url,fields] of groups){
    }
   }catch{say('Nie udało się odczytać danych. Odśwież stronę.',true)}
  }
+ form.addEventListener('input',()=>say(''));
  form.onsubmit=async e=>{
   e.preventDefault();
+  const button=form.querySelector('button');
+  button.disabled=true;
   try{
    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});
    if(!r.ok){const d=(await r.json()).detail;say(typeof d==='string'?d:'Sprawdź dane w polach formularza.',true);return}
-   form.reset();say('Zapisano.');await refresh()
-  }catch{say('Brak połączenia z usługą.',true)}
+   form.reset();say(url==='/vehicles'?'Dodano pojazd.':'Dodano kierowcę.');await refresh()
+  }catch{say('Brak połączenia z usługą.',true)}finally{button.disabled=false}
  };
  refresh()
 }

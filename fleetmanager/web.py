@@ -1,8 +1,10 @@
+import re
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -11,15 +13,46 @@ from .models import Base, Driver, Vehicle
 
 
 class VehicleIn(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True, str_to_upper=True)
-    plate: str = Field(pattern=r"^[a-zA-Z0-9]{3,12}$")
-    vin: str = Field(pattern=r"^[a-hj-npr-zA-HJ-NPR-Z0-9]{17}$")
+    model_config = ConfigDict(str_strip_whitespace=True)
+    plate: str
+    vin: str
+
+    @field_validator("plate")
+    @classmethod
+    def check_plate(cls, value):
+        value = value.replace(" ", "")
+        if not re.fullmatch(r"[a-zA-Z0-9]{3,12}", value):
+            raise ValueError("Rejestracja musi mieć od 3 do 12 liter lub cyfr.")
+        return value.upper()
+
+    @field_validator("vin")
+    @classmethod
+    def check_vin(cls, value):
+        if not re.fullmatch(r"[A-HJ-NPR-Za-hj-npr-z0-9]{17}", value):
+            raise ValueError("VIN musi mieć 17 znaków. Litery I, O i Q są niedozwolone.")
+        return value.upper()
 
 
 class DriverIn(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
-    employee_no: str = Field(pattern=r"^[A-Za-z0-9-]{1,20}$")
-    name: str = Field(min_length=2, max_length=90)
+    employee_no: str
+    name: str
+
+    @field_validator("employee_no")
+    @classmethod
+    def check_number(cls, value):
+        if len(value) > 20 or not re.fullmatch(r"[A-Za-z0-9]+(-[A-Za-z0-9]+)*", value):
+            raise ValueError("Podaj do 20 znaków, np. K-123. Myślnik może rozdzielać grupy liter i cyfr.")
+        return value.upper()
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, value):
+        value = " ".join(value.split())
+        parts = re.split("[ ’'-]", value)
+        if not 2 <= len(value) <= 90 or not all(p.isalpha() for p in parts):
+            raise ValueError("Podaj imię i nazwisko bez cyfr. Możesz użyć myślnika lub apostrofu.")
+        return value
 
 
 def save(db, item):
@@ -28,7 +61,13 @@ def save(db, item):
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(409, "Taki identyfikator już istnieje.") from None
+        if isinstance(item, Driver):
+            message = "Kierowca z takim numerem pracownika już istnieje."
+        elif db.scalar(select(Vehicle.id).where(Vehicle.plate == item.plate)):
+            message = "Numer rejestracyjny jest już zajęty."
+        else:
+            message = "Pojazd z takim VIN już istnieje."
+        raise HTTPException(409, message) from None
     return item
 
 
@@ -36,14 +75,21 @@ def create_app(path="fleet.db"):
     app = FastAPI(title="Fleet Service", dependencies=[Depends(operator)])
     session = database(path, Base)
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid_form(request, exc):
+        messages = []
+        for err in exc.errors():
+            reason = err.get("ctx", {}).get("error")
+            messages.append(str(reason) if reason else "Uzupełnij wymagane pola.")
+        return JSONResponse(status_code=422, content={"detail": " ".join(dict.fromkeys(messages))})
+
     @app.get("/", include_in_schema=False)
     def home():
         return FileResponse(Path(__file__).with_name("fleet.html"))
 
     @app.post("/vehicles", status_code=201)
     def create_vehicle(data: VehicleIn, db=Depends(session)):
-        values = data.model_dump()
-        return save(db, Vehicle(**{k: v.upper() for k, v in values.items()}))
+        return save(db, Vehicle(**data.model_dump()))
 
     @app.get("/vehicles")
     def vehicles(db=Depends(session)):
@@ -51,7 +97,7 @@ def create_app(path="fleet.db"):
 
     @app.post("/drivers", status_code=201)
     def create_driver(data: DriverIn, db=Depends(session)):
-        return save(db, Driver(employee_no=data.employee_no.upper(), name=data.name))
+        return save(db, Driver(**data.model_dump()))
 
     @app.get("/drivers")
     def drivers(db=Depends(session)):
