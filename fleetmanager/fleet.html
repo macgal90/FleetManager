@@ -1,0 +1,45 @@
+<!doctype html><html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FleetManager • Flota przewoźnika</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f6;color:#122d3c;font:16px/1.5 system-ui}
+main,nav{max-width:1080px;margin:auto;padding:20px}header{background:#113449;color:white}
+nav{display:flex;gap:22px;align-items:center;flex-wrap:wrap}strong{margin-right:auto;font-size:21px}
+a{color:inherit}section{background:white;border:1px solid #d6e0e4;padding:22px;border-radius:12px;margin:18px 0;overflow:auto}
+h2{font-size:19px;margin:0 0 15px}form{display:flex;gap:12px;flex-wrap:wrap;align-items:end}
+input,button,select{display:block;border:1px solid #95afb7;border-radius:6px;padding:10px;font:inherit;width:100%}
+label{font-size:14px;flex:1 1 165px}button{background:#006b61;border:0;color:white;cursor:pointer;width:auto;font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:14px;margin-top:18px}td,th{text-align:left;padding:9px;border-bottom:1px solid #edf1f2}
+th{color:#4d6270}output{color:#006b61;display:block;margin-top:10px}output.bad{color:#a3321f}
+</style>
+<header><nav><strong>FleetManager</strong><a href="/docs">API</a></nav></header>
+<main><h1>Flota przewoźnika</h1><div id="panels"></div><noscript>Włącz JavaScript, aby korzystać z formularzy.</noscript></main>
+<script>
+const groups=[["Pojazdy", "/vehicles", [["plate", "Rejestracja bez spacji"], ["vin", "VIN (17 znaków)"]]], ["Kierowcy", "/drivers", [["employee_no", "Numer pracownika"], ["name", "Imię i nazwisko"]]]];
+for(const [title,url,fields] of groups){
+ const box=document.createElement('section');document.querySelector('#panels').append(box);
+ box.innerHTML='<h2>'+title+'</h2><form>'+fields.map(([key,label,type])=>
+ '<label>'+label+'<input name="'+key+'" type="'+(type||'text')+'" required></label>').join('')+
+ '<button>Zapisz</button></form><output role="status"></output><table><thead><tr><th>ID</th>'+
+ fields.map(f=>'<th>'+f[1]+'</th>').join('')+'</tr></thead><tbody></tbody></table>';
+ const form=box.querySelector('form'), msg=box.querySelector('output'), body=box.querySelector('tbody');
+ function say(t,bad=false){msg.textContent=t;msg.className=bad?'bad':''}
+ async function refresh(){
+  try{
+   const r=await fetch(url);if(!r.ok)throw Error();body.replaceChildren();
+   for(const item of await r.json()){
+    const row=body.insertRow();for(const key of ['id',...fields.map(f=>f[0])])row.insertCell().textContent=item[key];
+    
+   }
+  }catch{say('Nie udało się odczytać danych. Odśwież stronę.',true)}
+ }
+ form.onsubmit=async e=>{
+  e.preventDefault();
+  try{
+   const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+   if(!r.ok){const d=(await r.json()).detail;say(typeof d==='string'?d:'Sprawdź dane w polach formularza.',true);return}
+   form.reset();say('Zapisano.');await refresh()
+  }catch{say('Brak połączenia z usługą.',true)}
+ };
+ refresh()
+}
+</script></html>
