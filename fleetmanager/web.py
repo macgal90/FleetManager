@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from .transport import customers_router
 from .common import database, operator
 from .models import Base, Driver, Vehicle
 
@@ -76,6 +77,8 @@ def save(db, item):
 def create_app(path="fleet.db"):
     app = FastAPI(title="Fleet Service", dependencies=[Depends(operator)])
     session = database(path, Base)
+    customer_db = Path(path).with_name("transport.db")
+    app.include_router(customers_router(customer_db))
 
     @app.exception_handler(RequestValidationError)
     async def invalid_form(request, exc):

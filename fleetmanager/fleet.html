@@ -16,12 +16,14 @@ button:disabled{opacity:.55;cursor:wait}
 td button{padding:6px 12px}
 tr.active{background:#e6f6f1}
 </style>
-<header><nav><strong>FleetManager</strong><a href="/docs">API</a></nav></header>
+<header><nav><strong>FleetManager</strong><a href="#customers">Klienci</a><a href="/docs">API</a></nav></header>
 <main><h1>Flota przewoźnika</h1><div id="panels"></div><noscript>Włącz JavaScript, aby korzystać z formularzy.</noscript></main>
 <script>
 const groups=[["Pojazdy", "/vehicles", [["plate", "Numer rejestracyjny"], ["vin", "VIN (17 znaków)"]]], ["Kierowcy", "/drivers", [["employee_no", "Numer pracownika"], ["name", "Imię i nazwisko"]]]];
+groups.push(["Klienci", "/customers", [["name", "Nazwa firmy"], ["nip", "NIP"]]]);
 for (const [title, url, fields] of groups) {
   const box = document.createElement('section');
+  box.id = url.slice(1);
   document.querySelector('#panels').append(box);
   box.innerHTML = `
     <h2>${title}</h2>
@@ -41,7 +43,29 @@ for (const [title, url, fields] of groups) {
   const cancel = form.querySelector('[type=button]');
   const message = box.querySelector('output');
   const body = box.querySelector('tbody');
+  const added = {
+    '/vehicles': 'Dodano pojazd.',
+    '/drivers': 'Dodano kierowcę.',
+    '/customers': 'Dodano klienta.'
+  };
   let editId = null;
+
+  if (url === '/customers') {
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.placeholder = 'Szukaj po nazwie lub NIP';
+    search.setAttribute('aria-label', search.placeholder);
+    box.querySelector('table').before(search);
+    search.oninput = () => {
+      const phrase = search.value.trim().toLowerCase();
+      const digits = phrase.replace(/[ -]/g, '');
+      for (const row of body.rows) {
+        const name = row.cells[1].textContent.toLowerCase();
+        const nip = row.cells[2].textContent;
+        row.hidden = !name.includes(phrase) && !(digits && nip.includes(digits));
+      }
+    };
+  }
 
   function say(text, error = false) {
     message.textContent = text;
@@ -88,6 +112,7 @@ for (const [title, url, fields] of groups) {
         button.onclick = () => edit(item, row);
         row.insertCell().append(button);
       }
+      box.querySelector('[type=search]')?.oninput();
     } catch {
       say('Nie udało się odczytać danych. Odśwież stronę.', true);
     }
@@ -111,7 +136,9 @@ for (const [title, url, fields] of groups) {
         return;
       }
       reset();
-      say(editing ? 'Zapisano zmiany.' : url === '/vehicles' ? 'Dodano pojazd.' : 'Dodano kierowcę.');
+      const search = box.querySelector('[type=search]');
+      if (search) search.value = '';
+      say(editing ? 'Zapisano zmiany.' : added[url]);
       await refresh();
     } catch {
       say('Brak połączenia z usługą.', true);
