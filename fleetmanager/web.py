@@ -56,6 +56,8 @@ class DriverIn(BaseModel):
 
 
 def save(db, item):
+    plate = item.plate if isinstance(item, Vehicle) else None
+    current_id = item.id
     db.add(item)
     try:
         db.commit()
@@ -63,7 +65,7 @@ def save(db, item):
         db.rollback()
         if isinstance(item, Driver):
             message = "Kierowca z takim numerem pracownika już istnieje."
-        elif db.scalar(select(Vehicle.id).where(Vehicle.plate == item.plate)):
+        elif db.scalar(select(Vehicle.id).where(Vehicle.plate == plate, Vehicle.id != current_id)):
             message = "Numer rejestracyjny jest już zajęty."
         else:
             message = "Pojazd z takim VIN już istnieje."
@@ -91,6 +93,15 @@ def create_app(path="fleet.db"):
     def create_vehicle(data: VehicleIn, db=Depends(session)):
         return save(db, Vehicle(**data.model_dump()))
 
+    @app.put("/vehicles/{vehicle_id}")
+    def update_vehicle(vehicle_id: int, data: VehicleIn, db=Depends(session)):
+        vehicle = db.get(Vehicle, vehicle_id)
+        if vehicle is None:
+            raise HTTPException(404, "Nie znaleziono pojazdu.")
+        for field, value in data.model_dump().items():
+            setattr(vehicle, field, value)
+        return save(db, vehicle)
+
     @app.get("/vehicles")
     def vehicles(db=Depends(session)):
         return db.scalars(select(Vehicle).order_by(Vehicle.id)).all()
@@ -98,6 +109,15 @@ def create_app(path="fleet.db"):
     @app.post("/drivers", status_code=201)
     def create_driver(data: DriverIn, db=Depends(session)):
         return save(db, Driver(**data.model_dump()))
+
+    @app.put("/drivers/{driver_id}")
+    def update_driver(driver_id: int, data: DriverIn, db=Depends(session)):
+        driver = db.get(Driver, driver_id)
+        if driver is None:
+            raise HTTPException(404, "Nie znaleziono kierowcy.")
+        for field, value in data.model_dump().items():
+            setattr(driver, field, value)
+        return save(db, driver)
 
     @app.get("/drivers")
     def drivers(db=Depends(session)):

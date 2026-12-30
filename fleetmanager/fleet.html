@@ -10,39 +10,115 @@ input,button,select{display:block;border:1px solid #95afb7;border-radius:6px;pad
 label{font-size:14px;flex:1 1 165px}button{background:#006b61;border:0;color:white;cursor:pointer;width:auto;font-size:14px}
 table{width:100%;border-collapse:collapse;font-size:14px;margin-top:18px}td,th{text-align:left;padding:9px;border-bottom:1px solid #edf1f2}
 th{color:#4d6270}output{color:#006b61;display:block;margin-top:10px}output.bad{color:#a3321f}
+button[hidden]{display:none}
+button:disabled{opacity:.55;cursor:wait}
+.secondary{background:#e2eeef;color:#124754}
+td button{padding:6px 12px}
+tr.active{background:#e6f6f1}
 </style>
 <header><nav><strong>FleetManager</strong><a href="/docs">API</a></nav></header>
 <main><h1>Flota przewoźnika</h1><div id="panels"></div><noscript>Włącz JavaScript, aby korzystać z formularzy.</noscript></main>
 <script>
 const groups=[["Pojazdy", "/vehicles", [["plate", "Numer rejestracyjny"], ["vin", "VIN (17 znaków)"]]], ["Kierowcy", "/drivers", [["employee_no", "Numer pracownika"], ["name", "Imię i nazwisko"]]]];
-for(const [title,url,fields] of groups){
- const box=document.createElement('section');document.querySelector('#panels').append(box);
- box.innerHTML='<h2>'+title+'</h2><form>'+fields.map(([key,label,type])=>
- '<label>'+label+'<input name="'+key+'" type="'+(type||'text')+'" required></label>').join('')+
- '<button>Zapisz</button></form><output role="status"></output><table><thead><tr><th>ID</th>'+
- fields.map(f=>'<th>'+f[1]+'</th>').join('')+'</tr></thead><tbody></tbody></table>';
- const form=box.querySelector('form'), msg=box.querySelector('output'), body=box.querySelector('tbody');
- function say(t,bad=false){msg.textContent=t;msg.className=bad?'bad':''}
- async function refresh(){
-  try{
-   const r=await fetch(url);if(!r.ok)throw Error();body.replaceChildren();
-   for(const item of await r.json()){
-    const row=body.insertRow();for(const key of ['id',...fields.map(f=>f[0])])row.insertCell().textContent=item[key];
-    
-   }
-  }catch{say('Nie udało się odczytać danych. Odśwież stronę.',true)}
- }
- form.addEventListener('input',()=>say(''));
- form.onsubmit=async e=>{
-  e.preventDefault();
-  const button=form.querySelector('button');
-  button.disabled=true;
-  try{
-   const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});
-   if(!r.ok){const d=(await r.json()).detail;say(typeof d==='string'?d:'Sprawdź dane w polach formularza.',true);return}
-   form.reset();say(url==='/vehicles'?'Dodano pojazd.':'Dodano kierowcę.');await refresh()
-  }catch{say('Brak połączenia z usługą.',true)}finally{button.disabled=false}
- };
- refresh()
+for (const [title, url, fields] of groups) {
+  const box = document.createElement('section');
+  document.querySelector('#panels').append(box);
+  box.innerHTML = `
+    <h2>${title}</h2>
+    <form>
+      ${fields.map(([name, label]) => `<label>${label}<input name="${name}" required></label>`).join('')}
+      <button type="submit">Zapisz</button>
+      <button type="button" class="secondary" hidden>Anuluj</button>
+    </form>
+    <output role="status"></output>
+    <table>
+      <thead><tr><th>ID</th>${fields.map(f => `<th>${f[1]}</th>`).join('')}<th>Akcje</th></tr></thead>
+      <tbody></tbody>
+    </table>`;
+
+  const form = box.querySelector('form');
+  const submit = form.querySelector('[type=submit]');
+  const cancel = form.querySelector('[type=button]');
+  const message = box.querySelector('output');
+  const body = box.querySelector('tbody');
+  let editId = null;
+
+  function say(text, error = false) {
+    message.textContent = text;
+    message.classList.toggle('bad', error);
+  }
+
+  function reset() {
+    editId = null;
+    form.reset();
+    submit.textContent = 'Zapisz';
+    cancel.hidden = true;
+    body.querySelector('.active')?.classList.remove('active');
+    say('');
+  }
+
+  function edit(item, row) {
+    if (editId === item.id) return;
+    if ([...form.querySelectorAll('input')].some(input => input.value) &&
+        !confirm('Porzucić niezapisane zmiany?')) return;
+    reset();
+    editId = item.id;
+    row.classList.add('active');
+    for (const [key] of fields) form.elements[key].value = item[key];
+    submit.textContent = 'Zapisz zmiany';
+    cancel.hidden = false;
+    say('Edycja wpisu nr ' + editId);
+    form.querySelector('input').focus();
+  }
+
+  async function refresh() {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw Error();
+      const items = await response.json();
+      body.replaceChildren();
+      for (const item of items) {
+        const row = body.insertRow();
+        for (const key of ['id', ...fields.map(f => f[0])]) {
+          row.insertCell().textContent = item[key];
+        }
+        const button = document.createElement('button');
+        button.textContent = 'Edytuj';
+        button.className = 'secondary';
+        button.onclick = () => edit(item, row);
+        row.insertCell().append(button);
+      }
+    } catch {
+      say('Nie udało się odczytać danych. Odśwież stronę.', true);
+    }
+  }
+
+  cancel.onclick = reset;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const editing = editId !== null;
+    const data = Object.fromEntries(new FormData(form));
+    box.querySelectorAll('input,button').forEach(el => el.disabled = true);
+    try {
+      const response = await fetch(editing ? url + '/' + editId : url, {
+        method: editing ? 'PUT' : 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(data)
+      });
+      if (!response.ok) {
+        const {detail} = await response.json();
+        say(typeof detail === 'string' ? detail : 'Sprawdź dane w formularzu.', true);
+        return;
+      }
+      reset();
+      say(editing ? 'Zapisano zmiany.' : url === '/vehicles' ? 'Dodano pojazd.' : 'Dodano kierowcę.');
+      await refresh();
+    } catch {
+      say('Brak połączenia z usługą.', true);
+    } finally {
+      box.querySelectorAll('input,button').forEach(el => el.disabled = false);
+    }
+  };
+  refresh();
 }
 </script></html>
