@@ -1,8 +1,9 @@
 import re
+from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, field_validator
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import CheckConstraint, ForeignKey, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -45,8 +46,39 @@ class CustomerIn(BaseModel):
         return nip
 
 
-def customers_router(path):
-    router = APIRouter(prefix="/customers", tags=["Klienci"])
+class Order(Base):
+    __tablename__ = "orders"
+    __table_args__ = (CheckConstraint("delivery_on >= pickup_on"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), index=True)
+    origin: Mapped[str]
+    destination: Mapped[str]
+    service_type: Mapped[str]
+    pickup_on: Mapped[date]
+    delivery_on: Mapped[date]
+    status: Mapped[str] = mapped_column(default="nowe")
+
+
+class OrderIn(BaseModel):
+    customer_id: int = Field(gt=0, le=9223372036854775807)
+    origin: str
+    destination: str
+    service_type: str
+    pickup_on: date
+    delivery_on: date
+
+    @field_validator("origin", "destination", "service_type")
+    @classmethod
+    def check_text(cls, value):
+        value = " ".join(value.split())
+        if not 2 <= len(value) <= 120:
+            raise ValueError("Miejsca odbioru, dostawy i rodzaj przewozu muszą mieć od 2 do 120 znaków.")
+        return value
+
+
+def transport_router(path):
+    router = APIRouter()
+    clients = APIRouter(prefix="/customers", tags=["Klienci"])
     session = database(path, Base)
 
     def save(db, customer, data):
@@ -60,19 +92,39 @@ def customers_router(path):
             raise HTTPException(409, "Firma o takim NIP już istnieje.") from None
         return customer
 
-    @router.get("")
+    @clients.get("")
     def customers(db=Depends(session)):
         return db.scalars(select(Customer).order_by(Customer.id)).all()
 
-    @router.post("", status_code=201)
+    @clients.post("", status_code=201)
     def create_customer(data: CustomerIn, db=Depends(session)):
         return save(db, Customer(), data)
 
-    @router.put("/{customer_id}")
+    @clients.put("/{customer_id}")
     def edit_customer(customer_id: int, data: CustomerIn, db=Depends(session)):
         row = db.get(Customer, customer_id)
         if row is None:
             raise HTTPException(404, "Nie znaleziono klienta.")
         return save(db, row, data)
+
+    router.include_router(clients)
+
+    @router.get("/orders", tags=["Zlecenia"])
+    def orders(customer_id: int | None = Query(None, gt=0, le=9223372036854775807), db=Depends(session)):
+        query = select(Order).order_by(Order.id.desc())
+        if customer_id is not None:
+            query = query.where(Order.customer_id == customer_id)
+        return db.scalars(query).all()
+
+    @router.post("/orders", status_code=201, tags=["Zlecenia"])
+    def create_order(data: OrderIn, db=Depends(session)):
+        if data.delivery_on < data.pickup_on:
+            raise HTTPException(422, "Dostawa nie może poprzedzać odbioru.")
+        if db.get(Customer, data.customer_id) is None:
+            raise HTTPException(404, "Nie znaleziono klienta.")
+        order = Order(**data.model_dump())
+        db.add(order)
+        db.commit()
+        return order
 
     return router

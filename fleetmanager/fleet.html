@@ -15,9 +15,39 @@ button:disabled{opacity:.55;cursor:wait}
 .secondary{background:#e2eeef;color:#124754}
 td button{padding:6px 12px}
 tr.active{background:#e6f6f1}
+#orders label{min-width:0}
+#orders form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+#orders h2{margin-bottom:4px}
+#orders p{font-size:14px;color:#4d6270;margin:0 0 16px}
+#orders .filter{display:block;max-width:320px;margin-top:20px}
+#orders td{overflow-wrap:anywhere;min-width:70px}
+#orders td:last-child{color:#006b61;font-weight:600}
+#orders .table-wrap{overflow:auto}
 </style>
-<header><nav><strong>FleetManager</strong><a href="#customers">Klienci</a><a href="/docs">API</a></nav></header>
-<main><h1>Flota przewoźnika</h1><div id="panels"></div><noscript>Włącz JavaScript, aby korzystać z formularzy.</noscript></main>
+<header><nav><strong>FleetManager</strong><a href="#orders">Zlecenia</a><a href="#customers">Klienci</a><a href="/docs">API</a></nav></header>
+<main><h1>Flota przewoźnika</h1><div id="panels"></div><noscript>Włącz JavaScript, aby korzystać z formularzy.</noscript>
+<section id="orders">
+  <h2>Zlecenia transportowe</h2>
+  <p id="hint">Wybierz firmę, trasę i termin przewozu.</p>
+  <form>
+    <label>Klient<select name="customer_id" required></select></label>
+    <label>Miejsce odbioru<input name="origin" required maxlength="120" placeholder="np. Kraków"></label>
+    <label>Miejsce dostawy<input name="destination" required maxlength="120" placeholder="np. Opole"></label>
+    <label>Rodzaj przewozu<input name="service_type" required maxlength="120" placeholder="np. transport palet"></label>
+    <label>Data odbioru<input name="pickup_on" type="date" required></label>
+    <label>Data dostawy<input name="delivery_on" type="date" required></label>
+    <button disabled>Dodaj zlecenie</button>
+  </form>
+  <output role="status"></output>
+  <label class="filter">Filtruj według klienta<select id="order-filter"></select></label>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Nr</th><th>Klient</th><th>Trasa</th><th>Przewóz</th><th>Odbiór</th><th>Dostawa</th><th>Status</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</section>
+</main>
 <script>
 const groups=[["Pojazdy", "/vehicles", [["plate", "Numer rejestracyjny"], ["vin", "VIN (17 znaków)"]]], ["Kierowcy", "/drivers", [["employee_no", "Numer pracownika"], ["name", "Imię i nazwisko"]]]];
 groups.push(["Klienci", "/customers", [["name", "Nazwa firmy"], ["nip", "NIP"]]]);
@@ -100,6 +130,7 @@ for (const [title, url, fields] of groups) {
       const response = await fetch(url);
       if (!response.ok) throw Error();
       const items = await response.json();
+      if (url === '/customers') loadCustomers(items);
       body.replaceChildren();
       for (const item of items) {
         const row = body.insertRow();
@@ -114,6 +145,7 @@ for (const [title, url, fields] of groups) {
       }
       box.querySelector('[type=search]')?.oninput();
     } catch {
+      if (url === '/customers') document.querySelector('#hint').textContent = 'Nie udało się pobrać klientów. Odśwież stronę.';
       say('Nie udało się odczytać danych. Odśwież stronę.', true);
     }
   }
@@ -148,4 +180,104 @@ for (const [title, url, fields] of groups) {
   };
   refresh();
 }
+const orders = document.querySelector('#orders');
+const orderForm = orders.querySelector('form');
+const clientSelect = orderForm.elements.customer_id;
+const filter = document.querySelector('#order-filter');
+const orderMessage = orders.querySelector('output');
+const names = new Map();
+let orderList = [];
+let saving = false;
+
+function loadCustomers(items) {
+  names.clear();
+  for (const customer of items) {
+    names.set(customer.id, customer.name + ' · ' + customer.nip);
+  }
+  for (const select of [clientSelect, filter]) {
+    const previous = select.value;
+    select.replaceChildren(new Option(select === filter ? 'Wszyscy klienci' : 'Wybierz klienta', ''));
+    for (const [id, label] of names) select.add(new Option(label, id));
+    if (names.has(Number(previous))) select.value = previous;
+  }
+  orders.querySelector('#hint').textContent = items.length
+    ? 'Wybierz firmę, trasę i termin przewozu.'
+    : 'Najpierw dodaj firmę w sekcji Klienci.';
+  orderForm.querySelector('button').disabled = saving || !items.length;
+  drawOrders();
+}
+
+function drawOrders() {
+  const body = orders.querySelector('tbody');
+  body.replaceChildren();
+  for (const item of orderList) {
+    if (filter.value && item.customer_id !== Number(filter.value)) continue;
+    const row = body.insertRow();
+    const customer = names.get(item.customer_id) || 'Klient nr ' + item.customer_id;
+    const route = item.origin + ' → ' + item.destination;
+    for (const text of [item.id, customer, route, item.service_type, item.pickup_on, item.delivery_on, item.status]) {
+      row.insertCell().textContent = text;
+    }
+  }
+  if (!body.rows.length) {
+    const empty = body.insertRow().insertCell();
+    empty.colSpan = 7;
+    empty.textContent = 'Brak zleceń.';
+  }
+}
+
+function showResult(text, error = false) {
+  orderMessage.textContent = text;
+  orderMessage.classList.toggle('bad', error);
+}
+
+filter.onchange = drawOrders;
+orderForm.elements.pickup_on.onchange = event => {
+  orderForm.elements.delivery_on.min = event.target.value;
+};
+
+async function loadOrders() {
+  try {
+    const response = await fetch('/orders');
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    const seen = new Set(data.map(item => item.id));
+    orderList = orderList.filter(item => !seen.has(item.id)).concat(data);
+    drawOrders();
+  } catch {
+    showResult('Nie udało się pobrać listy zleceń. Odśwież stronę.', true);
+  }
+}
+
+orderForm.onsubmit = async event => {
+  event.preventDefault();
+  if (saving) return;
+  const data = Object.fromEntries(new FormData(orderForm));
+  saving = true;
+  for (const field of orderForm.elements) field.disabled = true;
+  try {
+    const response = await fetch('/orders', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(data)
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      showResult(result.detail || 'Sprawdź dane zlecenia.', true);
+      return;
+    }
+    orderList = [result, ...orderList.filter(item => item.id !== result.id)];
+    filter.value = '';
+    orderForm.reset();
+    orderForm.elements.delivery_on.removeAttribute('min');
+    drawOrders();
+    showResult('Dodano zlecenie nr ' + result.id + '.');
+  } catch {
+    showResult('Brak potwierdzenia zapisu. Odśwież stronę i sprawdź listę przed ponowieniem.', true);
+  } finally {
+    saving = false;
+    for (const field of orderForm.elements) field.disabled = false;
+  }
+};
+loadOrders();
 </script></html>
