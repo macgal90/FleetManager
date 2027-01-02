@@ -29,6 +29,15 @@ dialog form{display:grid;grid-template-columns:1fr}
 dialog .buttons{display:flex;gap:12px}
 #history td{white-space:nowrap}
 #orders td:last-child{min-width:110px}
+.filters{display:flex;flex-wrap:wrap;gap:12px}
+#orders td:last-child{min-width:132px}
+#orders td button{margin:4px 0;width:100%}
+#orders button.cancel{background:#fff1ec;color:#982f18}
+.badge{display:inline-block;white-space:nowrap;border-radius:6px;padding:3px 7px;background:#edf1f2;color:#334d60}
+.badge[data-state="w realizacji"]{background:#fff2cd;color:#755100}
+.badge[data-state="zaplanowane"]{background:#e5f1ff;color:#154e87}
+.badge[data-state="wykonane"]{background:#dbf5e8;color:#126447}
+.badge[data-state="anulowane"]{background:#fcebe7;color:#983617}
 </style>
 <header><nav><strong>FleetManager</strong><a href="#orders">Zlecenia</a><a href="#customers">Klienci</a><a href="#history">Przydziały</a><a href="/docs">API</a></nav></header>
 <main><h1>Flota przewoźnika</h1><div id="panels"></div><noscript>Włącz JavaScript, aby korzystać z formularzy.</noscript>
@@ -45,10 +54,19 @@ dialog .buttons{display:flex;gap:12px}
     <button disabled>Dodaj zlecenie</button>
   </form>
   <output role="status"></output>
+  <div class="filters">
   <label class="filter">Filtruj według klienta<select id="order-filter"></select></label>
+  <label class="filter">Status zlecenia
+    <select id="state-filter">
+      <option value="">Wszystkie statusy</option>
+      <option>nowe</option><option>zaplanowane</option>
+      <option>w realizacji</option><option>wykonane</option><option>anulowane</option>
+    </select>
+  </label>
+  </div>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Nr</th><th>Klient</th><th>Trasa</th><th>Przewóz</th><th>Odbiór</th><th>Dostawa</th><th>Status</th><th>Przydział</th></tr></thead>
+      <thead><tr><th>Nr</th><th>Klient</th><th>Trasa</th><th>Przewóz</th><th>Odbiór</th><th>Dostawa</th><th>Status</th><th>Przydział</th><th>Akcje</th></tr></thead>
       <tbody></tbody>
     </table>
   </div>
@@ -56,7 +74,7 @@ dialog .buttons{display:flex;gap:12px}
 <section id="history">
   <h2>Historia przydziałów</h2>
   <table>
-    <thead><tr><th>Zlecenie</th><th>Od</th><th>Do</th><th>Pojazd</th><th>Kierowca</th></tr></thead>
+    <thead><tr><th>Zlecenie</th><th>Od</th><th>Do</th><th>Pojazd</th><th>Kierowca</th><th>Status</th></tr></thead>
     <tbody></tbody>
   </table>
 </section>
@@ -234,33 +252,86 @@ function loadCustomers(items) {
   drawOrders();
 }
 
+const stateFilter = document.querySelector('#state-filter');
+stateFilter.onchange = drawOrders;
+const pending = new Set();
+
+function badge(cell, status) {
+  const tag = document.createElement('span');
+  tag.className = 'badge';
+  tag.dataset.state = status;
+  tag.textContent = status;
+  cell.append(tag);
+}
+
+async function changeStatus(item, status) {
+  if (pending.has(item.id)) return;
+  if (status === 'anulowane' && !confirm('Anulować zlecenie nr ' + item.id + '? Tej operacji nie można cofnąć.')) return;
+  if (status === 'wykonane' && !confirm('Potwierdzasz dostawę dla zlecenia nr ' + item.id + '?')) return;
+  pending.add(item.id);
+  drawOrders();
+  try {
+    const response = await fetch('/orders/' + item.id + '/status', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({status})
+    });
+    const data = await response.json();
+    if (response.ok) {
+      item.status = data.status;
+      showResult('Zlecenie nr ' + item.id + ' – ' + data.status + '.');
+    } else {
+      showResult(data.detail || 'Nie udało się zmienić statusu.', true);
+    }
+    await loadOrders();
+  } catch {
+    showResult('Sprawdź połączenie i odśwież listę zleceń.', true);
+  } finally {
+    pending.delete(item.id);
+    drawOrders();
+  }
+}
+
 function drawOrders() {
   const body = orders.querySelector('tbody');
   body.replaceChildren();
   for (const item of orderList) {
+    if (stateFilter.value && item.status !== stateFilter.value) continue;
     if (filter.value && item.customer_id !== Number(filter.value)) continue;
     const row = body.insertRow();
     const customer = names.get(item.customer_id) || 'Klient nr ' + item.customer_id;
     const route = item.origin + ' → ' + item.destination;
-    for (const text of [item.id, customer, route, item.service_type, item.pickup_on, item.delivery_on, item.status]) {
+    for (const text of [item.id, customer, route, item.service_type, item.pickup_on, item.delivery_on]) {
       row.insertCell().textContent = text;
     }
+    badge(row.insertCell(), item.status);
     const cell = row.insertCell();
+    const actions = row.insertCell();
     const crew = assignments.find(a => a.order_id === item.id);
-    if (crew) {
-      cell.textContent = crew.plate + ' · ' + crew.driver_name;
-    } else if (item.status === 'nowe') {
+    cell.textContent = item.status === 'anulowane' ? 'Zwolniono' :
+      crew ? crew.plate + ' · ' + crew.driver_name : '—';
+    if (item.status === 'anulowane' && !crew) cell.textContent = '—';
+
+    function action(label, handler, css = '') {
       const button = document.createElement('button');
-      button.textContent = 'Przydziel';
-      button.onclick = () => openPlan(item);
-      cell.append(button);
-    } else {
-      cell.textContent = 'Sprawdź historię';
+      button.type = 'button';
+      button.textContent = label;
+      button.disabled = pending.has(item.id);
+      button.className = css;
+      button.onclick = handler;
+      actions.append(button);
     }
+    if (item.status === 'nowe') action('Przydziel', () => openPlan(item));
+    if (item.status === 'zaplanowane') action('Rozpocznij', () => changeStatus(item, 'w realizacji'));
+    if (item.status === 'w realizacji') action('Zakończ', () => changeStatus(item, 'wykonane'));
+    if (['nowe', 'zaplanowane'].includes(item.status)) {
+      action('Anuluj', () => changeStatus(item, 'anulowane'), 'cancel');
+    }
+    if (!actions.children.length) actions.textContent = '—';
   }
   if (!body.rows.length) {
     const empty = body.insertRow().insertCell();
-    empty.colSpan = 8;
+    empty.colSpan = 9;
     empty.textContent = 'Brak zleceń.';
   }
 }
@@ -275,14 +346,18 @@ orderForm.elements.pickup_on.onchange = event => {
   orderForm.elements.delivery_on.min = event.target.value;
 };
 
+let loadVersion = 0;
 async function loadOrders() {
+  const version = ++loadVersion;
   try {
     const response = await fetch('/orders');
     if (!response.ok) throw Error();
     const data = await response.json();
     const history = await fetch('/assignments');
     if (!history.ok) throw Error();
-    assignments = await history.json();
+    const rows = await history.json();
+    if (version !== loadVersion) return;
+    assignments = rows;
     drawHistory();
     const seen = new Set(data.map(item => item.id));
     orderList = orderList.filter(item => !seen.has(item.id)).concat(data);
@@ -311,6 +386,7 @@ orderForm.onsubmit = async event => {
     }
     orderList = [result, ...orderList.filter(item => item.id !== result.id)];
     filter.value = '';
+    stateFilter.value = '';
     orderForm.reset();
     orderForm.elements.delivery_on.removeAttribute('min');
     drawOrders();
@@ -332,10 +408,11 @@ function drawHistory() {
     for (const value of [a.order_id, a.start_date, a.end_date, a.plate, driver]) {
       row.insertCell().textContent = value;
     }
+    badge(row.insertCell(), a.status);
   }
   if (!assignments.length) {
     const cell = body.insertRow().insertCell();
-    cell.colSpan = 5;
+    cell.colSpan = 6;
     cell.textContent = 'Brak przydziałów.';
   }
 }

@@ -1,4 +1,5 @@
 import re
+from typing import Literal
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -88,6 +89,17 @@ class Assignment(Base):
     employee_no: Mapped[str]
 
 
+class StatusChange(BaseModel):
+    status: Literal["w realizacji", "wykonane", "anulowane"]
+
+
+NEXT_STATUS = {
+    "nowe": {"anulowane"},
+    "zaplanowane": {"w realizacji", "anulowane"},
+    "w realizacji": {"wykonane"},
+}
+
+
 class Crew(BaseModel):
     vehicle_id: int = Field(gt=0, le=9223372036854775807)
     driver_id: int = Field(gt=0, le=9223372036854775807)
@@ -150,7 +162,7 @@ def transport_router(path, fleet_session):
         return [
             dict(id=a.id, order_id=a.order_id, vehicle_id=a.vehicle_id, plate=a.plate,
                  driver_id=a.driver_id, driver_name=a.driver_name, employee_no=a.employee_no,
-                 start_date=o.pickup_on, end_date=o.delivery_on)
+                 start_date=o.pickup_on, end_date=o.delivery_on, status=o.status)
             for a, o in db.execute(query)
         ]
 
@@ -163,6 +175,8 @@ def transport_router(path, fleet_session):
         order = db.get(Order, order_id)
         if not order:
             raise HTTPException(404, "Brak zlecenia.")
+        if order.status in ("anulowane", "wykonane"):
+            raise HTTPException(409, "Nie można przydzielić obsady do zamkniętego zlecenia.")
         existing = db.scalar(select(Assignment).filter_by(order_id=order_id))
         if existing:
             if (existing.vehicle_id, existing.driver_id) != (data.vehicle_id, data.driver_id):
@@ -177,6 +191,7 @@ def transport_router(path, fleet_session):
             raise HTTPException(404, "Nie znaleziono pojazdu lub kierowcy.")
 
         overlap = select(Assignment.order_id).join(Order).where(
+            Order.status != "anulowane",
             Order.pickup_on <= order.delivery_on,
             Order.delivery_on >= order.pickup_on,
         )
@@ -196,5 +211,20 @@ def transport_router(path, fleet_session):
         order.status = "zaplanowane"
         db.commit()
         return assignment
+
+    @router.put("/orders/{order_id}/status", tags=["Zlecenia"])
+    def change_status(order_id: int, data: StatusChange, db=Depends(session)):
+        if not 0 < order_id <= 9223372036854775807:
+            raise HTTPException(404, "Brak zlecenia.")
+        db.execute(text("BEGIN IMMEDIATE"))
+        order = db.get(Order, order_id)
+        if not order:
+            raise HTTPException(404, "Brak zlecenia.")
+        if data.status != order.status:
+            if data.status not in NEXT_STATUS.get(order.status, set()):
+                raise HTTPException(409, f"Zmiana niedozwolona. Aktualny status to „{order.status}”.")
+            order.status = data.status
+        db.commit()
+        return order
 
     return router
