@@ -3,11 +3,12 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import CheckConstraint, ForeignKey, select
+from sqlalchemy import CheckConstraint, ForeignKey, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from .common import database
+from .models import Driver, Vehicle
 
 
 class Base(DeclarativeBase):
@@ -76,7 +77,23 @@ class OrderIn(BaseModel):
         return value
 
 
-def transport_router(path):
+class Assignment(Base):
+    __tablename__ = "assignments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), unique=True)
+    vehicle_id: Mapped[int] = mapped_column(index=True)
+    driver_id: Mapped[int] = mapped_column(index=True)
+    plate: Mapped[str]
+    driver_name: Mapped[str]
+    employee_no: Mapped[str]
+
+
+class Crew(BaseModel):
+    vehicle_id: int = Field(gt=0, le=9223372036854775807)
+    driver_id: int = Field(gt=0, le=9223372036854775807)
+
+
+def transport_router(path, fleet_session):
     router = APIRouter()
     clients = APIRouter(prefix="/customers", tags=["Klienci"])
     session = database(path, Base)
@@ -126,5 +143,58 @@ def transport_router(path):
         db.add(order)
         db.commit()
         return order
+
+    @router.get("/assignments", tags=["Przydziały"])
+    def history(db=Depends(session)):
+        query = select(Assignment, Order).join(Order).order_by(Assignment.id.desc())
+        return [
+            dict(id=a.id, order_id=a.order_id, vehicle_id=a.vehicle_id, plate=a.plate,
+                 driver_id=a.driver_id, driver_name=a.driver_name, employee_no=a.employee_no,
+                 start_date=o.pickup_on, end_date=o.delivery_on)
+            for a, o in db.execute(query)
+        ]
+
+    @router.put("/orders/{order_id}/assignment", tags=["Przydziały"])
+    def assign(order_id: int, data: Crew, db=Depends(session), fleet=Depends(fleet_session)):
+        if not 0 < order_id <= 9223372036854775807:
+            raise HTTPException(404, "Brak zlecenia.")
+        # W SQLite blokadę zapisu pobieramy przed sprawdzeniem terminów.
+        db.execute(text("BEGIN IMMEDIATE"))
+        order = db.get(Order, order_id)
+        if not order:
+            raise HTTPException(404, "Brak zlecenia.")
+        existing = db.scalar(select(Assignment).filter_by(order_id=order_id))
+        if existing:
+            if (existing.vehicle_id, existing.driver_id) != (data.vehicle_id, data.driver_id):
+                raise HTTPException(409, "Zlecenie ma już inny przydział.")
+            db.commit()
+            return existing
+        if order.status != "nowe":
+            raise HTTPException(409, "Można planować tylko nowe zlecenia.")
+        vehicle = fleet.get(Vehicle, data.vehicle_id)
+        driver = fleet.get(Driver, data.driver_id)
+        if not vehicle or not driver:
+            raise HTTPException(404, "Nie znaleziono pojazdu lub kierowcy.")
+
+        overlap = select(Assignment.order_id).join(Order).where(
+            Order.pickup_on <= order.delivery_on,
+            Order.delivery_on >= order.pickup_on,
+        )
+        for field, value, label in [
+            (Assignment.vehicle_id, vehicle.id, "Pojazd"),
+            (Assignment.driver_id, driver.id, "Kierowca"),
+        ]:
+            conflict = db.scalar(overlap.where(field == value))
+            if conflict:
+                raise HTTPException(409, f"{label} jest zajęty przy zleceniu nr {conflict}.")
+
+        assignment = Assignment(
+            order_id=order.id, vehicle_id=vehicle.id, driver_id=driver.id,
+            plate=vehicle.plate, driver_name=driver.name, employee_no=driver.employee_no,
+        )
+        db.add(assignment)
+        order.status = "zaplanowane"
+        db.commit()
+        return assignment
 
     return router

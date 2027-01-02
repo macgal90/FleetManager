@@ -23,8 +23,14 @@ tr.active{background:#e6f6f1}
 #orders td{overflow-wrap:anywhere;min-width:70px}
 #orders td:last-child{color:#006b61;font-weight:600}
 #orders .table-wrap{overflow:auto}
+dialog{border:none;border-radius:12px;width:min(460px,94vw);padding:24px;color:inherit}
+dialog::backdrop{background:#102e42a8}
+dialog form{display:grid;grid-template-columns:1fr}
+dialog .buttons{display:flex;gap:12px}
+#history td{white-space:nowrap}
+#orders td:last-child{min-width:110px}
 </style>
-<header><nav><strong>FleetManager</strong><a href="#orders">Zlecenia</a><a href="#customers">Klienci</a><a href="/docs">API</a></nav></header>
+<header><nav><strong>FleetManager</strong><a href="#orders">Zlecenia</a><a href="#customers">Klienci</a><a href="#history">Przydziały</a><a href="/docs">API</a></nav></header>
 <main><h1>Flota przewoźnika</h1><div id="panels"></div><noscript>Włącz JavaScript, aby korzystać z formularzy.</noscript>
 <section id="orders">
   <h2>Zlecenia transportowe</h2>
@@ -42,11 +48,31 @@ tr.active{background:#e6f6f1}
   <label class="filter">Filtruj według klienta<select id="order-filter"></select></label>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Nr</th><th>Klient</th><th>Trasa</th><th>Przewóz</th><th>Odbiór</th><th>Dostawa</th><th>Status</th></tr></thead>
+      <thead><tr><th>Nr</th><th>Klient</th><th>Trasa</th><th>Przewóz</th><th>Odbiór</th><th>Dostawa</th><th>Status</th><th>Przydział</th></tr></thead>
       <tbody></tbody>
     </table>
   </div>
 </section>
+<section id="history">
+  <h2>Historia przydziałów</h2>
+  <table>
+    <thead><tr><th>Zlecenie</th><th>Od</th><th>Do</th><th>Pojazd</th><th>Kierowca</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+<dialog id="plan" aria-labelledby="plan-title">
+  <h2 id="plan-title">Przydział do zlecenia</h2>
+  <p id="route"></p>
+  <form>
+    <label>Pojazd<select name="vehicle_id" required></select></label>
+    <label>Kierowca<select name="driver_id" required></select></label>
+    <output role="status"></output>
+    <div class="buttons">
+      <button type="submit">Zatwierdź przydział</button>
+      <button type="button" class="secondary">Anuluj</button>
+    </div>
+  </form>
+</dialog>
 </main>
 <script>
 const groups=[["Pojazdy", "/vehicles", [["plate", "Numer rejestracyjny"], ["vin", "VIN (17 znaków)"]]], ["Kierowcy", "/drivers", [["employee_no", "Numer pracownika"], ["name", "Imię i nazwisko"]]]];
@@ -187,6 +213,7 @@ const filter = document.querySelector('#order-filter');
 const orderMessage = orders.querySelector('output');
 const names = new Map();
 let orderList = [];
+let assignments = [];
 let saving = false;
 
 function loadCustomers(items) {
@@ -218,10 +245,22 @@ function drawOrders() {
     for (const text of [item.id, customer, route, item.service_type, item.pickup_on, item.delivery_on, item.status]) {
       row.insertCell().textContent = text;
     }
+    const cell = row.insertCell();
+    const crew = assignments.find(a => a.order_id === item.id);
+    if (crew) {
+      cell.textContent = crew.plate + ' · ' + crew.driver_name;
+    } else if (item.status === 'nowe') {
+      const button = document.createElement('button');
+      button.textContent = 'Przydziel';
+      button.onclick = () => openPlan(item);
+      cell.append(button);
+    } else {
+      cell.textContent = 'Sprawdź historię';
+    }
   }
   if (!body.rows.length) {
     const empty = body.insertRow().insertCell();
-    empty.colSpan = 7;
+    empty.colSpan = 8;
     empty.textContent = 'Brak zleceń.';
   }
 }
@@ -241,6 +280,10 @@ async function loadOrders() {
     const response = await fetch('/orders');
     if (!response.ok) throw Error();
     const data = await response.json();
+    const history = await fetch('/assignments');
+    if (!history.ok) throw Error();
+    assignments = await history.json();
+    drawHistory();
     const seen = new Set(data.map(item => item.id));
     orderList = orderList.filter(item => !seen.has(item.id)).concat(data);
     drawOrders();
@@ -277,6 +320,93 @@ orderForm.onsubmit = async event => {
   } finally {
     saving = false;
     for (const field of orderForm.elements) field.disabled = false;
+  }
+};
+
+function drawHistory() {
+  const body = document.querySelector('#history tbody');
+  body.replaceChildren();
+  for (const a of assignments) {
+    const row = body.insertRow();
+    const driver = a.driver_name + ' (' + a.employee_no + ')';
+    for (const value of [a.order_id, a.start_date, a.end_date, a.plate, driver]) {
+      row.insertCell().textContent = value;
+    }
+  }
+  if (!assignments.length) {
+    const cell = body.insertRow().insertCell();
+    cell.colSpan = 5;
+    cell.textContent = 'Brak przydziałów.';
+  }
+}
+
+const dialog = document.querySelector('#plan');
+const planForm = dialog.querySelector('form');
+const planMessage = dialog.querySelector('output');
+const accept = planForm.querySelector('[type=submit]');
+const cancelPlan = planForm.querySelector('[type=button]');
+let currentOrder;
+let sending = false;
+cancelPlan.onclick = () => dialog.close();
+dialog.oncancel = event => {
+  if (sending) event.preventDefault();
+};
+
+async function openPlan(item) {
+  currentOrder = item.id;
+  document.querySelector('#plan-title').textContent = 'Zlecenie nr ' + item.id;
+  document.querySelector('#route').textContent =
+    item.origin + ' → ' + item.destination + ' · ' + item.pickup_on + ' – ' + item.delivery_on;
+  const vehicles = planForm.elements.vehicle_id;
+  const drivers = planForm.elements.driver_id;
+  vehicles.replaceChildren(new Option('Wybierz pojazd', ''));
+  drivers.replaceChildren(new Option('Wybierz kierowcę', ''));
+  accept.disabled = true;
+  planMessage.textContent = 'Pobieranie danych…';
+  dialog.showModal();
+  try {
+    const [cars, people] = await Promise.all(['/vehicles', '/drivers'].map(async url => {
+      const response = await fetch(url);
+      if (!response.ok) throw Error();
+      return response.json();
+    }));
+    if (currentOrder !== item.id || !dialog.open) return;
+    for (const car of cars) vehicles.add(new Option(car.plate, car.id));
+    for (const p of people) drivers.add(new Option(p.name + ' (' + p.employee_no + ')', p.id));
+    accept.disabled = !cars.length || !people.length;
+    planMessage.textContent = accept.disabled ? 'Najpierw dodaj pojazd i kierowcę.' : '';
+  } catch {
+    planMessage.textContent = 'Nie udało się pobrać danych floty.';
+  }
+}
+
+planForm.onsubmit = async event => {
+  event.preventDefault();
+  if (sending || accept.disabled) return;
+  const data = Object.fromEntries(new FormData(planForm));
+  sending = true;
+  for (const field of planForm.elements) field.disabled = true;
+  planMessage.textContent = 'Zapisywanie…';
+  try {
+    const response = await fetch('/orders/' + currentOrder + '/assignment', {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(data)
+    });
+    if (!response.ok) {
+      const error = await response.json();
+      planMessage.textContent = error.detail;
+      await loadOrders();
+      return;
+    }
+    dialog.close();
+    showResult('Zaplanowano zlecenie nr ' + currentOrder + '.');
+    await loadOrders();
+  } catch {
+    planMessage.textContent = 'Brak potwierdzenia. Możesz ponowić ten sam przydział.';
+  } finally {
+    sending = false;
+    for (const field of planForm.elements) field.disabled = false;
   }
 };
 loadOrders();

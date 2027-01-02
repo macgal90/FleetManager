@@ -78,7 +78,7 @@ def create_app(path="fleet.db"):
     app = FastAPI(title="Fleet Service", dependencies=[Depends(operator)])
     session = database(path, Base)
     customer_db = Path(path).with_name("transport.db")
-    app.include_router(transport_router(customer_db))
+    app.include_router(transport_router(customer_db, session))
 
     @app.exception_handler(RequestValidationError)
     async def invalid_form(request, exc):
